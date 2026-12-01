@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKBUDDY = ROOT / "packages" / "workbuddy"
 
 _KEBAB_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_CPYTHON_ABI3_WHEEL = re.compile(r"(.+)-cp3(\d+)-abi3-(.+)\.whl")
 
 
 class ValidationError(RuntimeError):
@@ -173,7 +174,28 @@ def bundle_expert_runtime(staged: Path, wheel: Path) -> None:
                 shutil.copy2(dependency, wheelhouse / dependency.name)
             targets = [entry for entry in targets if entry["target"] != target]
             targets.append({"target": target, "wheels": names})
+    share_abi3_wheels(wheelhouse, targets)
     (staged / "offline-targets.json").write_text(json.dumps(targets) + "\n", encoding="utf-8")
+
+
+def share_abi3_wheels(wheelhouse: Path, targets: list[dict]) -> None:
+    """Use the lowest compatible CPython stable ABI for an identical build and platform."""
+    variants = {}
+    for wheel in wheelhouse.glob("*.whl"):
+        match = _CPYTHON_ABI3_WHEEL.fullmatch(wheel.name)
+        if match:
+            build, minor, platforms = match.groups()
+            variants.setdefault((build, platforms), []).append((int(minor), wheel))
+
+    replacements = {}
+    for group in variants.values():
+        group.sort()
+        shared = group[0][1]
+        for _, redundant in group[1:]:
+            replacements[redundant.name] = shared.name
+            redundant.unlink()
+    for target in targets:
+        target["wheels"] = [replacements.get(name, name) for name in target["wheels"]]
 
 
 
