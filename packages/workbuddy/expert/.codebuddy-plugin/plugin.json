@@ -1,6 +1,6 @@
 {
   "name": "good-student",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "description": "Wrong-book coach for parents and students: extract, confirm, analyze, plan, and reassess from wrong-question materials.",
   "author": {
     "name": "海纳",
@@ -42,8 +42,8 @@
       "en": "Snap your child's wrong questions and I'll organize, analyze, and schedule review"
     },
     {
-      "zh": "看看孩子最近数学的薄弱点",
-      "en": "Show my child's recent math weak points"
+      "zh": "找回上次的一道错题，按当时的错因练一遍",
+      "en": "Find a saved question and practise the step I got wrong"
     },
     {
       "zh": "根据已确认错题生成本周查缺补漏计划",

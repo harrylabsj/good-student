@@ -217,6 +217,19 @@ class Store:
         ).fetchone()
         return _row(row) if row else None
 
+    def candidates_at_source(self, student_id: str, source: dict, captured_at: str | None) -> list[dict]:
+        """Look up the same material across repeated extractions, including earlier package versions."""
+        rows = self._conn.execute(
+            "SELECT c.*, a.id AS attempt_id, a.question_text AS confirmed_text,"
+            " a.student_answer AS confirmed_answer, a.subject_id AS confirmed_subject"
+            " FROM sources s JOIN candidates c ON c.source_id=s.id"
+            " LEFT JOIN attempts a ON a.candidate_id=c.id AND a.student_id=s.student_id"
+            " WHERE s.student_id=? AND s.source_type=? AND s.source_ref=?"
+            " AND s.captured_at IS ? ORDER BY s.created_at DESC, c.created_at",
+            (student_id, source["source_type"], source["source_ref"], captured_at),
+        )
+        return [dict(row) | {"payload": json.loads(row["payload"])} for row in rows]
+
     def get_source(self, source_id: str) -> dict | None:
         row = self._conn.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
         return _row(row) if row else None
@@ -363,6 +376,15 @@ class Store:
             attempt["is_correct"] = bool(attempt["is_correct"])
             attempts.append(attempt)
         return attempts
+
+    def find_wrong_attempts(self, student_id: str, attempt_id: str | None, search: str, limit: int) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT id, subject_id, question_text, student_answer, error_reason, attempted_at FROM attempts"
+            " WHERE student_id=? AND is_correct=0 AND (? IS NULL OR id=?)"
+            " AND instr(question_text, ?) > 0 ORDER BY attempted_at DESC, created_at DESC, id LIMIT ?",
+            (student_id, attempt_id, attempt_id, search, limit),
+        )
+        return [dict(row) for row in rows]
 
     # ---- 知识组件 ----
 

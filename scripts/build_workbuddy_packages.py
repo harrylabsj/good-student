@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKBUDDY = ROOT / "packages" / "workbuddy"
 
 _KEBAB_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+_CPYTHON_ABI3_WHEEL = re.compile(r"(.+)-cp3(\d+)-abi3-(.+)\.whl")
 
 
 class ValidationError(RuntimeError):
@@ -141,14 +142,24 @@ def bundle_expert_runtime(staged: Path, wheel: Path) -> None:
     targets = []
     common = [sys.executable, "-m", "pip", "--disable-pip-version-check", "download",
               "--only-binary=:all:", "--constraint", str(constraints)]
-    linux_targets = [(["Linux", "x86_64", version],
-                      ["--platform", "manylinux_2_28_x86_64", "--platform", "manylinux2014_x86_64",
-                       "--python-version", version, "--implementation", "cp"])
-                     for version in ("3.11", "3.12")]
+    linux_platforms = ["--platform", "manylinux_2_28_x86_64",
+                       "--platform", "manylinux2014_x86_64", "--implementation", "cp"]
     host = [platform.system(), platform.machine(), f"{sys.version_info.major}.{sys.version_info.minor}"]
+    linux_versions = ["3.11", "3.12"]
+    linux_host = host[:2] == ["Linux", "x86_64"] and sys.implementation.name == "cpython"
+    # A native download on a newer Linux runner can add a second abi3 wheel
+    # for a newer glibc. Resolve the host against the same baseline instead.
+    if linux_host and host[2] not in linux_versions:
+        linux_versions.append(host[2])
+    build_targets = [
+        (["Linux", "x86_64", version], [*linux_platforms, "--python-version", version])
+        for version in linux_versions
+    ]
+    if not linux_host:
+        build_targets.append((host, []))
     wheelhouse.mkdir()
     with tempfile.TemporaryDirectory() as temp:
-        for index, (target, args) in enumerate([*linux_targets, (host, [])]):
+        for index, (target, args) in enumerate(build_targets):
             download = Path(temp) / str(index)
             subprocess.run([*common, *args, "--dest", str(download), f"{wheel}[mcp]"], check=True)
             names = []
@@ -163,7 +174,28 @@ def bundle_expert_runtime(staged: Path, wheel: Path) -> None:
                 shutil.copy2(dependency, wheelhouse / dependency.name)
             targets = [entry for entry in targets if entry["target"] != target]
             targets.append({"target": target, "wheels": names})
+    share_abi3_wheels(wheelhouse, targets)
     (staged / "offline-targets.json").write_text(json.dumps(targets) + "\n", encoding="utf-8")
+
+
+def share_abi3_wheels(wheelhouse: Path, targets: list[dict]) -> None:
+    """Use the lowest compatible CPython stable ABI for an identical build and platform."""
+    variants = {}
+    for wheel in wheelhouse.glob("*.whl"):
+        match = _CPYTHON_ABI3_WHEEL.fullmatch(wheel.name)
+        if match:
+            build, minor, platforms = match.groups()
+            variants.setdefault((build, platforms), []).append((int(minor), wheel))
+
+    replacements = {}
+    for group in variants.values():
+        group.sort()
+        shared = group[0][1]
+        for _, redundant in group[1:]:
+            replacements[redundant.name] = shared.name
+            redundant.unlink()
+    for target in targets:
+        target["wheels"] = [replacements.get(name, name) for name in target["wheels"]]
 
 
 

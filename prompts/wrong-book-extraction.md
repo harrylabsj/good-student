@@ -128,7 +128,7 @@
         "source_locator": { "type": "string", "minLength": 1, "maxLength": 128 },
         "subject": { "$ref": "#/$defs/field_with_confidence" },
         "grade": { "$ref": "#/$defs/field_with_confidence" },
-        "question_text": { "type": "string", "minLength": 1, "maxLength": 20000 },
+        "question_text": { "type": ["string", "null"], "minLength": 1, "maxLength": 20000 },
         "student_answer": { "type": ["string", "null"], "maxLength": 8000 },
         "correct_answer": { "type": ["string", "null"], "maxLength": 8000 },
         "is_wrong": { "type": "boolean" },
@@ -160,7 +160,14 @@
             ]
           }
         }
-      }
+      },
+      "allOf": [{
+        "if": {"properties": {"question_text": {"type": "null"}}},
+        "then": {
+          "required": ["uncertain_fields"],
+          "properties": {"uncertain_fields": {"contains": {"const": "question_text"}}}
+        }
+      }]
     }
   }
 }
@@ -171,7 +178,7 @@
 - `source_locator`：定位符，如 `page-1-question-4`，同一批次内必须唯一。
 - `subject` / `grade`：`{"value": "...", "confidence": 0.x}`；不确定时整个字段省略，
   并把字段名记入 `uncertain_fields`。
-- `question_text`：题目原文（保留关键信息，可省略装饰性内容）。
+- `question_text`：保留题目原文的关键信息。题干完全无法辨认时填 null，并把 `question_text` 列入 `uncertain_fields`，等待文字补录。
 - `student_answer` / `correct_answer`：卷面上真实存在的学生答案 / 标注的正确答案；
   看不到就为 `null`。
 - `is_wrong`：该题是否为错题（老师批改、红叉、与标注答案不符）。
