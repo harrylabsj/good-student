@@ -125,13 +125,47 @@ def _idempotent_write(method):
 
     return wrapper
 
-def _content_hash(batch: dict) -> str:
+def _content_hash(batch: dict, captured_at: str | None) -> str:
     material = {
-        "source_type": batch["source"]["source_type"],
-        "page_count": batch["source"].get("page_count"),
+        "source": batch["source"],
+        "captured_at": captured_at,
         "questions": batch["questions"],
     }
     return hashlib.sha256(_canonical(material).encode("utf-8")).hexdigest()
+
+
+def _question_anchor(question: dict) -> tuple:
+    """Evidence within one source. Model confidence and guessed labels can change on retry."""
+    return (question["source_locator"], question.get("question_text"), question.get("student_answer"),
+            (question.get("subject") or {}).get("value"))
+
+
+_SUPPLEMENT_LABELS = {"subject": "科目", "question_text": "完整题干或缺失条件",
+                      "student_answer": "学生原作答", "correct_answer": "参考答案", "is_wrong": "原题对错"}
+
+
+def _supplement_fields(payload: dict) -> list[str]:
+    uncertain = set(payload.get("uncertain_fields") or [])
+    if not (payload.get("subject") or {}).get("value", "").strip():
+        uncertain.add("subject")
+    if not (payload.get("question_text") or "").strip():
+        uncertain.add("question_text")
+    return [key for key in _SUPPLEMENT_LABELS if key in uncertain]
+
+
+def _supplement_prompt(fields: list[str]) -> str:
+    return "请用文字一并核对或补充" + "、".join(_SUPPLEMENT_LABELS[field] for field in fields) + "。"
+
+
+def _supplied_supplement(field: str, edits: dict) -> bool:
+    if field not in edits:
+        return False
+    value = edits[field]
+    if field == "is_wrong":
+        return isinstance(value, bool)
+    if value is None:
+        return field in ("student_answer", "correct_answer")
+    return isinstance(value, str) and bool(value.strip())
 
 
 def _require_student(store: Store, student_id: str) -> dict:
@@ -439,82 +473,66 @@ class Service:
                 "invalid_argument", "ttl_hours 必须为 1 到 8760 之间的整数（小时）"
             )
 
-        content_hash = _content_hash(batch)
+        content_hash = _content_hash(batch, captured_at)
         now = clock.iso()
 
-        existing = self.store.find_source_by_hash(student_id, content_hash)
-        if existing:
-            return self._duplicate_response(student_id, batch, content_hash)
-        try:
-            with self.store.tx():
-                source = self.store.insert_source(
-                    student_id,
-                    batch["source"]["source_type"],
-                    host,
-                    batch["source"]["source_ref"],
-                    content_hash,
-                    batch["source"].get("page_count"),
-                    captured_at,
-                    now,
-                )
-                batch_id = str(uuid.uuid4())
-                expires_at = clock.iso(clock.utcnow() + timedelta(hours=ttl_hours))
-                inserted = [
-                    self.store.insert_candidate(batch_id, student_id, source["id"], q, expires_at)
-                    for q in batch["questions"]
-                ]
-                self.store.log_event(
-                    "candidates_ingested",
-                    {"student_id": student_id, "batch_id": batch_id, "count": len(inserted)},
-                )
-                resp = _ok(
-                    {
-                        "duplicate": False,
-                        "batch_id": batch_id,
-                        "source_id": source["id"],
-                        "candidate_count": len(inserted),
-                        "expires_at": expires_at,
-                        "pending": [self._pending_view(c) for c in inserted],
-                    },
-                    warnings=warnings or None,
-                )
-                return resp
-        except sqlite3.IntegrityError:
-            # 并发导入同一材料撞 (student_id, content_hash) 唯一索引：
-            # 胜者事务已提交，本事务已回滚，转入重复分支返回既有批次视图。
-            return self._duplicate_response(student_id, batch, content_hash)
-
-    def _duplicate_response(
-        self, student_id: str, batch: dict, content_hash: str
-    ) -> dict:
-        existing = self.store.find_source_by_hash(student_id, content_hash)
-        if not existing:
-            raise GoodStudentError(
-                "persistence_error", "重复材料检查失败：唯一索引冲突但未找到既有来源"
+        with self.store.tx(immediate=True):
+            self.store.expire_candidates(now)
+            source = self.store.find_source_by_hash(student_id, content_hash)
+            prior = self.store.candidates_at_source(
+                student_id, source or batch["source"], source["captured_at"] if source else captured_at
             )
-        candidates = self.store.candidates_for_source(existing["id"])
+            # Older versions could leave a second, unconfirmed extraction alongside a saved correction.
+            source_id = source["id"] if source else None
+            prior.sort(key=lambda c: (c["attempt_id"] is None, c["source_id"] != source_id))
+            indexed = {}
+            for candidate in prior:
+                if candidate["status"] != CandidateStatus.EXPIRED.value:
+                    indexed.setdefault(_question_anchor(candidate["payload"]), candidate)
+                    if candidate["attempt_id"]:
+                        corrected = (candidate["source_locator"], candidate["confirmed_text"],
+                                     candidate["confirmed_answer"], candidate["confirmed_subject"])
+                        indexed.setdefault(corrected, candidate)
+            requested = {_question_anchor(q): q for q in batch["questions"]}
+            reused = [indexed[key] for key in requested if key in indexed]
+            new = [q for key, q in requested.items() if key not in indexed]
+            receipt = self._reused_questions(reused)
+            if not new:
+                return _ok(
+                    {"duplicate": True, "existing": receipt, "diff": {"new_questions": [], "missing_questions": []}},
+                    warnings=["duplicate_material: 沿用已有题目记录"],
+                )
+            if source is None:
+                source = self.store.insert_source(
+                    student_id, batch["source"]["source_type"], host, batch["source"]["source_ref"],
+                    content_hash, batch["source"].get("page_count"), captured_at, now,
+                )
+            batch_id = str(uuid.uuid4())
+            expires_at = clock.iso(clock.utcnow() + timedelta(hours=ttl_hours))
+            inserted = [self.store.insert_candidate(batch_id, student_id, source["id"], q, expires_at) for q in new]
+            self.store.log_event(
+                "candidates_ingested", {"student_id": student_id, "batch_id": batch_id, "count": len(inserted)}
+            )
+            return _ok({
+                "duplicate": False, "batch_id": batch_id, "source_id": source["id"],
+                "candidate_count": len(inserted), "expires_at": expires_at,
+                "pending": [self._pending_view(c) for c in inserted] + receipt["pending"],
+                "existing": receipt,
+            }, warnings=warnings or None)
+
+    def _reused_questions(self, candidates: list[dict]) -> dict:
         confirmed_statuses = (CandidateStatus.CONFIRMED.value, CandidateStatus.ANALYZED.value)
         pending = [c for c in candidates if c["status"] == CandidateStatus.NEEDS_CONFIRMATION.value]
         confirmed = [c for c in candidates if c["status"] in confirmed_statuses]
-        existing_texts = {c["payload"].get("question_text", "") for c in candidates}
-        new_texts = [q.get("question_text", "") for q in batch["questions"]]
-        resp = _ok(
-            {
-                "duplicate": True,
-                "existing": {
-                    "batch_id": candidates[0]["batch_id"] if candidates else None,
-                    "source_id": existing["id"],
-                    "pending_count": len(pending),
-                    "confirmed_count": len(confirmed),
-                },
-                "diff": {
-                    "new_questions": [t for t in new_texts if t not in existing_texts],
-                    "missing_questions": [t for t in existing_texts if t not in new_texts],
-                },
-            },
-            warnings=["duplicate_material: 该材料已导入过，可直接继续确认，未重复写入"],
-        )
-        return resp
+        return {
+            "batch_id": candidates[0]["batch_id"] if len({c["batch_id"] for c in candidates}) == 1 else None,
+            "source_id": candidates[0]["source_id"] if len({c["source_id"] for c in candidates}) == 1 else None,
+            "pending_count": len(pending), "confirmed_count": len(confirmed),
+            "pending": [self._pending_view(c) for c in pending],
+            "confirmed": [{"candidate_id": c["id"], "attempt_id": c["attempt_id"],
+                           "source_locator": c["source_locator"]} for c in confirmed],
+            "rejected_count": sum(c["status"] == CandidateStatus.REJECTED.value for c in candidates),
+        }
 
     def _pending_view(self, candidate: dict) -> dict:
         payload = candidate["payload"]
@@ -524,6 +542,7 @@ class Service:
         if not subject:
             attention_fields.append("subject")
         reasons = payload.get("error_reason_candidates") or []
+        fields = _supplement_fields(payload)
         return {
             "candidate_id": candidate["id"],
             "batch_id": candidate["batch_id"],
@@ -544,6 +563,8 @@ class Service:
                 or (extraction_confidence is not None and extraction_confidence < LOW_CONFIDENCE_THRESHOLD)
             ),
             "attention_fields": attention_fields,
+            "required_text_fields": fields,
+            "supplement_prompt": _supplement_prompt(fields) if fields else None,
         }
 
     @_envelope
@@ -622,6 +643,15 @@ class Service:
                 continue
 
             payload = candidate["payload"]
+            missing = [field for field in _supplement_fields(payload) if not _supplied_supplement(field, edits)]
+            if missing:
+                legacy_missing_subject = missing == ["subject"] and not payload.get("subject")
+                code = "subject_missing" if legacy_missing_subject else "needs_supplement"
+                failed.append({"index": index, "code": code, "fields": missing, "message": _supplement_prompt(missing)})
+                continue
+            if isinstance(edits.get("question_text"), str) and not edits["question_text"].strip():
+                fail(index, "invalid_argument", "请在 edits.question_text 填入可读题干")
+                continue
             subject = edits.get("subject") or (payload.get("subject") or {}).get("value")
             if not subject:
                 fail(index, "subject_missing", "缺少科目且未在 edits.subject 补充，无法确认")
@@ -719,6 +749,22 @@ class Service:
             )
             resp = _ok({"applied": applied, "failed": failed})
             return resp
+
+    @_envelope
+    def review_questions(
+        self, student_id: str, attempt_id: str | None = None, search: str = "", limit: int = 5
+    ) -> dict:
+        """按记录编号或题干原文找回已确认错题，生成按该题错因设计的原题练习。"""
+        _require_student(self.store, student_id)
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 20:
+            raise GoodStudentError("invalid_argument", "limit 必须为 1 至 20 的整数")
+        if not isinstance(search, str) or len(search) > 500:
+            raise GoodStudentError("invalid_argument", "search 必须为 500 字以内的题干片段")
+        matches = self.store.find_wrong_attempts(student_id, attempt_id, search.strip(), limit + 1)
+        if attempt_id and not matches:
+            raise GoodStudentError("not_found", "未在当前学生的已确认错题中找到该记录")
+        return _ok({"questions": [recommendations.practice_for_attempt(a) for a in matches[:limit]],
+                    "has_more": len(matches) > limit})
 
     def _classify_transition_failure(self, candidate_id: str, index: int, now: str) -> dict:
         """条件状态推进失败后重读现状，给出可操作的失败原因。"""

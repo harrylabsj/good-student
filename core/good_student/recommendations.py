@@ -67,6 +67,30 @@ NEXT_STEP_IF_FAIL = (
 SPACED_REVIEW_DAYS = (1, 3, 7, 14)
 
 
+_QUESTION_DRILLS = {
+    "concept_gap": "先用自己的话说明题中要用的概念，举一个满足它的例子，再用该概念完成原题。",
+    "procedure_gap": "把解题过程拆成有顺序的步骤，补上原先遗漏或颠倒的一步，再写出结论。",
+    "misread": "分别写出题中给定的条件和真正要回答的问题，再作答，并圈出决定答案的词。",
+    "calculation": "逐行写出计算，标出最容易算错的一步，再用逆运算或估算检验结果。",
+    "memory": "遮住笔记，先凭记忆写出解这道题所需的事实、规则或表达，再回到原题作答。",
+    "careless_checking": "完成原题后逐项检查条件、抄写和最终答案，指出你用哪一项检查发现或排除了错误。",
+    "unknown": "先独立重做原题，再把这次和上次的思路并排比较，指出第一处不同。暂时保留错因待确认。",
+}
+
+
+def practice_for_attempt(attempt: dict) -> dict:
+    reason = attempt["error_reason"] if attempt["error_reason"] in _QUESTION_DRILLS else "unknown"
+    exercise = [attempt["question_text"]]
+    if attempt["student_answer"]:
+        exercise.append(f"上次的作答：{attempt['student_answer']}")
+    exercise.append(_QUESTION_DRILLS[reason])
+    return {
+        "attempt_id": attempt["id"], "subject": attempt["subject_id"], "attempted_at": attempt["attempted_at"],
+        "question_text": attempt["question_text"], "error_reason": reason,
+        "practice": {"instruction": "\n".join(exercise), "is_new_variant": False},
+    }
+
+
 def build_actions(
     analysis_result: dict, reason_by_kc: dict[str, str], now: str | None = None
 ) -> tuple[list[dict], list[dict]]:

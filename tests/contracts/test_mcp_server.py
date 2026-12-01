@@ -23,6 +23,7 @@ EXPECTED_TOOLS = [
     "good_student_ingest_candidates",
     "good_student_list_pending",
     "good_student_confirm_questions",
+    "good_student_review_questions",
     "good_student_analyze",
     "good_student_create_plan",
     "good_student_record_reassessment",

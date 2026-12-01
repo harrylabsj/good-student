@@ -79,7 +79,7 @@
         "source_locator": { "type": "string", "minLength": 1, "maxLength": 128 },
         "subject": { "$ref": "#/$defs/field_with_confidence" },
         "grade": { "$ref": "#/$defs/field_with_confidence" },
-        "question_text": { "type": "string", "minLength": 1, "maxLength": 20000 },
+        "question_text": { "type": ["string", "null"], "minLength": 1, "maxLength": 20000 },
         "student_answer": { "type": ["string", "null"], "maxLength": 8000 },
         "correct_answer": { "type": ["string", "null"], "maxLength": 8000 },
         "is_wrong": { "type": "boolean" },
@@ -111,7 +111,14 @@
             ]
           }
         }
-      }
+      },
+      "allOf": [{
+        "if": {"properties": {"question_text": {"type": "null"}}},
+        "then": {
+          "required": ["uncertain_fields"],
+          "properties": {"uncertain_fields": {"contains": {"const": "question_text"}}}
+        }
+      }]
     }
   }
 }

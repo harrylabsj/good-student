@@ -13,6 +13,21 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKBUDDY = REPO_ROOT / "packages" / "workbuddy"
 
 
+def test_expert_photo_consent_distinguishes_host_processing_and_local_records():
+    for path in ("agents/wrong-book-coach.md", "skills/good-student/SKILL.md"):
+        text = (WORKBUDDY / "expert" / path).read_text()
+        assert "照片由当前 WorkBuddy 会话配置的模型处理" in text
+        assert "传输及保留取决于宿主和模型服务设置" in text
+        assert "错题本的 SQLite 在本机" in text
+        assert "数据只存在本机" not in text and "不上传原图到其他服务" not in text
+
+
+def test_expert_keeps_visual_student_answers_separate_from_the_answer_key():
+    for path in ("agents/wrong-book-coach.md", "skills/good-student/SKILL.md"):
+        text = (WORKBUDDY / "expert" / path).read_text()
+        assert all(x in text for x in ("逐字转写", "错拼", "词尾", "单位", "student_answer", "correct_answer"))
+
+
 def test_skill_manifest_has_workbuddy_market_fields():
     text = (WORKBUDDY / "skill/skills/good-student/SKILL.md").read_text(encoding="utf-8")
     frontmatter = text.split("---", 2)[1]
@@ -102,7 +117,7 @@ def test_expert_manifest_matches_platform_constraints():
     assert len(plugin["quickPrompts"]) == 3
     assert plugin["defaultInitPrompt"] == plugin["quickPrompts"][0]
     assert plugin["categoryId"] == "15-Education"
-    assert plugin["version"] == "1.1.7"
+    assert plugin["version"] == "1.1.8"
     assert "dependencies" not in plugin
     assert plugin["skills"] == ["./skills/good-student"]
     assert "token" not in json.dumps(plugin).lower()
@@ -160,7 +175,7 @@ def test_embedded_expert_cold_and_warm_start_from_config(tmp_path):
         async with stdio_client(server) as (read_stream, write_stream):
             async with ClientSession(read_stream, write_stream, read_timeout_seconds=180) as session:
                 await session.initialize()
-                assert len((await session.list_tools()).tools) == 15
+                assert len((await session.list_tools()).tools) == 16
 
                 async def call(name, args=None):
                     result = await session.call_tool(name, args or {})

@@ -7,6 +7,8 @@ server so existing source-tree workflows keep working.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import sys
 import threading
 
@@ -35,6 +37,7 @@ __all__ = [
     "good_student_ingest_candidates",
     "good_student_list_pending",
     "good_student_confirm_questions",
+    "good_student_review_questions",
     "good_student_analyze",
     "good_student_create_plan",
     "good_student_record_reassessment",
@@ -58,7 +61,10 @@ def _svc() -> Service:
 @mcp.tool()
 def good_student_capabilities() -> dict:
     """返回版本、宿主能力、支持输入与健康状态（只读）。"""
-    return _svc().capabilities()
+    response = _svc().capabilities()
+    if response["ok"]:
+        response["data"]["tools"] = [*response["data"]["tools"], "good_student_review_questions"]
+    return response
 
 
 @mcp.tool()
@@ -128,7 +134,18 @@ def good_student_confirm_questions(
     idempotency_key: str | None = None,
 ) -> dict:
     """确认、修改或拒绝候选（写）。"""
+    if idempotency_key is None:
+        content = json.dumps(items, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        idempotency_key = "mcp-confirm-" + hashlib.sha256(content.encode("utf-8")).hexdigest()
     return _svc().confirm_questions(student_id, items, idempotency_key)
+
+
+@mcp.tool()
+def good_student_review_questions(
+    student_id: str, attempt_id: str | None = None, search: str = "", limit: int = 5
+) -> dict:
+    """取回当前学生已确认的错题与针对该题错因的原题练习。可按记录编号或题干片段查找（只读）。"""
+    return _svc().review_questions(student_id, attempt_id, search, limit)
 
 
 @mcp.tool()
