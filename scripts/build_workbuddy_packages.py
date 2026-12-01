@@ -141,14 +141,24 @@ def bundle_expert_runtime(staged: Path, wheel: Path) -> None:
     targets = []
     common = [sys.executable, "-m", "pip", "--disable-pip-version-check", "download",
               "--only-binary=:all:", "--constraint", str(constraints)]
-    linux_targets = [(["Linux", "x86_64", version],
-                      ["--platform", "manylinux_2_28_x86_64", "--platform", "manylinux2014_x86_64",
-                       "--python-version", version, "--implementation", "cp"])
-                     for version in ("3.11", "3.12")]
+    linux_platforms = ["--platform", "manylinux_2_28_x86_64",
+                       "--platform", "manylinux2014_x86_64", "--implementation", "cp"]
     host = [platform.system(), platform.machine(), f"{sys.version_info.major}.{sys.version_info.minor}"]
+    linux_versions = ["3.11", "3.12"]
+    linux_host = host[:2] == ["Linux", "x86_64"] and sys.implementation.name == "cpython"
+    # A native download on a newer Linux runner can add a second abi3 wheel
+    # for a newer glibc. Resolve the host against the same baseline instead.
+    if linux_host and host[2] not in linux_versions:
+        linux_versions.append(host[2])
+    build_targets = [
+        (["Linux", "x86_64", version], [*linux_platforms, "--python-version", version])
+        for version in linux_versions
+    ]
+    if not linux_host:
+        build_targets.append((host, []))
     wheelhouse.mkdir()
     with tempfile.TemporaryDirectory() as temp:
-        for index, (target, args) in enumerate([*linux_targets, (host, [])]):
+        for index, (target, args) in enumerate(build_targets):
             download = Path(temp) / str(index)
             subprocess.run([*common, *args, "--dest", str(download), f"{wheel}[mcp]"], check=True)
             names = []
