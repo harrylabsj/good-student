@@ -1,6 +1,6 @@
 {
   "name": "good-student",
-  "version": "1.1.8",
+  "version": "1.2.0",
   "description": "Wrong-book coach for parents and students: extract, confirm, analyze, plan, and reassess from wrong-question materials.",
   "author": {
     "name": "海纳",
@@ -25,8 +25,8 @@
   "avatar": "avatars/expert.png",
   "categoryId": "15-Education",
   "defaultInitPrompt": {
-    "zh": "拍下孩子的错题发给我，我帮你整理、分析并安排复习",
-    "en": "Snap your child's wrong questions and I'll organize, analyze, and schedule review"
+    "zh": "拍照录入一道错题",
+    "en": "Snap & add a wrong question"
   },
   "plugin": "good-student",
   "license": "MIT",
@@ -38,16 +38,16 @@
   ],
   "quickPrompts": [
     {
-      "zh": "拍下孩子的错题发给我，我帮你整理、分析并安排复习",
-      "en": "Snap your child's wrong questions and I'll organize, analyze, and schedule review"
+      "zh": "拍照录入一道错题",
+      "en": "Snap & add a wrong question"
     },
     {
-      "zh": "找回上次的一道错题，按当时的错因练一遍",
-      "en": "Find a saved question and practise the step I got wrong"
+      "zh": "今天复习错题",
+      "en": "Review wrong questions today"
     },
     {
-      "zh": "根据已确认错题生成本周查缺补漏计划",
-      "en": "Create this week's gap-filling plan from confirmed wrong questions"
+      "zh": "整理本周最易错",
+      "en": "This week's top weak points"
     }
   ]
 }
