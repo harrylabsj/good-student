@@ -144,12 +144,44 @@ def test_expert_manifest_matches_platform_constraints():
     assert len(plugin["quickPrompts"]) == 3
     assert plugin["defaultInitPrompt"] == plugin["quickPrompts"][0]
     assert plugin["categoryId"] == "15-Education"
-    assert plugin["version"] == "1.1.8"
+    assert plugin["version"] == "1.2.0"
+    assert plugin["quickPrompts"] == [
+        {"zh": "拍照录入一道错题", "en": "Snap & add a wrong question"},
+        {"zh": "今天复习错题", "en": "Review wrong questions today"},
+        {"zh": "整理本周最易错", "en": "This week's top weak points"},
+    ]
     assert "dependencies" not in plugin
     assert plugin["skills"] == ["./skills/good-student"]
     assert "token" not in json.dumps(plugin).lower()
     avatar = WORKBUDDY / "expert" / plugin["avatar"]
     assert avatar.is_file() and avatar.stat().st_size < 500 * 1024
+    skill_text = (WORKBUDDY / "expert/skills/good-student/SKILL.md").read_text(encoding="utf-8")
+    skill_frontmatter = skill_text.split("---", 2)[1]
+    assert "version: 1.2.0" in skill_frontmatter
+
+
+def test_expert_three_task_entries_and_wrong_card_contract():
+    plugin_text = (WORKBUDDY / "expert/.codebuddy-plugin/plugin.json").read_text(encoding="utf-8")
+    agent = (WORKBUDDY / "expert/agents/wrong-book-coach.md").read_text(encoding="utf-8")
+    skill = (WORKBUDDY / "expert/skills/good-student/SKILL.md").read_text(encoding="utf-8")
+    required = (
+        "拍照录入一道错题", "今天复习错题", "整理本周最易错",
+        "错题卡", "原题", "你的作答", "解法", "错因", "关键纠错点", "可选巩固题",
+        "暂无已确认错题", "本周暂无新增错题", "来一道巩固题", "不计入复测",
+        "good_student_review_questions", "good_student_weekly_brief",
+    )
+    for text in (agent, skill):
+        for phrase in required:
+            assert phrase in text, phrase
+        for phrase in ("concept_gap", "概念不清", "步骤错误", "审题", "计算", "遗忘", "检查不足", "错因待确认"):
+            assert phrase in text, phrase
+    forbidden = (
+        "间隔复习", "D+1", "D+3", "D+7", "已掌握", "已独立通过变式",
+        "变式检验", "复习状态", "掌握率", "正确率", "复习次数",
+    )
+    for text in (plugin_text, agent, skill):
+        for word in forbidden:
+            assert word not in text, word
 
 
 def test_expert_skill_uses_mcp_contract_without_cli_conflict():
