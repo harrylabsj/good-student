@@ -248,6 +248,7 @@ def validate_expert(source: Path) -> None:
     _check("cwd" not in server and "${CODEBUDDY_PLUGIN_" not in json.dumps(server),
            "MCP 配置不得依赖仅在 CodeBuddy 插件环境中验证的占位符")
     _check((source / "bin/start_mcp.py").is_file(), "专家包缺少 MCP 冷启动引导脚本")
+    _check((source / "bin/run_tool.py").is_file(), "专家包缺少 MCP 未加载时的本地工具执行器")
     _check((source / "runtime-constraints.txt").is_file(), "专家包缺少经验证的依赖版本约束")
     _check(server.get("x-workbuddy", {}).get("auth", {}).get("type") == "none",
            "本地 MCP 必须声明无需认证")
@@ -262,10 +263,12 @@ def validate_expert(source: Path) -> None:
     skill_text = (source / "skills" / "good-student" / "SKILL.md").read_text(encoding="utf-8")
     _check("good_student_ingest_candidates" in skill_text,
            "专家 Skill 必须指导调用 MCP 候选录入工具")
+    _check("bin/run_tool.py" in skill_text,
+           "专家 Skill 必须提供 MCP 未加载时的 bin/run_tool.py 本地回退路径")
     _check("good-student` CLI" in skill_text,
-           "专家 Skill 必须明确排除 CLI，避免 MCP/CLI 调用方式冲突")
+           "专家 Skill 必须明确排除未随包安装的全局 CLI，避免调用方式冲突")
     _check("good-student capabilities" not in skill_text,
-           "专家 MCP Skill 不得把 CLI 命令当作工具调用")
+           "专家 MCP Skill 不得把全局 CLI 命令当作工具调用")
 
     avatar = source / plugin.get("avatar", "")
     _check(avatar.is_file(), f"缺少头像 {plugin.get('avatar')}")

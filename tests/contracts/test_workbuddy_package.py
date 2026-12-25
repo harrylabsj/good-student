@@ -122,6 +122,7 @@ def test_built_archives_have_expected_roots(tmp_path):
         assert ".mcp.json" in names
         assert "cli.json" not in names
         assert "bin/start_mcp.py" in names
+        assert "bin/run_tool.py" in names
         assert "runtime-constraints.txt" in names
         assert "agents/wrong-book-coach.md" in names
         assert "avatars/expert.png" in names
@@ -144,7 +145,7 @@ def test_expert_manifest_matches_platform_constraints():
     assert len(plugin["quickPrompts"]) == 3
     assert plugin["defaultInitPrompt"] == plugin["quickPrompts"][0]
     assert plugin["categoryId"] == "15-Education"
-    assert plugin["version"] == "1.2.0"
+    assert plugin["version"] == "1.2.1"
     assert plugin["quickPrompts"] == [
         {"zh": "拍照录入一道错题", "en": "Snap & add a wrong question"},
         {"zh": "今天复习错题", "en": "Review wrong questions today"},
@@ -157,7 +158,7 @@ def test_expert_manifest_matches_platform_constraints():
     assert avatar.is_file() and avatar.stat().st_size < 500 * 1024
     skill_text = (WORKBUDDY / "expert/skills/good-student/SKILL.md").read_text(encoding="utf-8")
     skill_frontmatter = skill_text.split("---", 2)[1]
-    assert "version: 1.2.0" in skill_frontmatter
+    assert "version: 1.2.1" in skill_frontmatter
 
 
 def test_expert_three_task_entries_and_wrong_card_contract():
@@ -184,13 +185,96 @@ def test_expert_three_task_entries_and_wrong_card_contract():
             assert word not in text, word
 
 
-def test_expert_skill_uses_mcp_contract_without_cli_conflict():
+def test_expert_skill_uses_mcp_contract_with_local_runner_fallback():
     skill = (WORKBUDDY / "expert/skills/good-student/SKILL.md").read_text(encoding="utf-8")
+    agent = (WORKBUDDY / "expert/agents/wrong-book-coach.md").read_text(encoding="utf-8")
     assert "good_student_ingest_candidates" in skill
     assert "good_student_confirm_questions" in skill
-    assert "不要调用 `good-student` CLI 命令" in skill
+    assert "bin/run_tool.py" in skill
+    assert "bin/run_tool.py" in agent
+    assert "不要调用未随包安装的全局 `good-student` CLI 命令" in skill
     assert "good-student capabilities" not in skill
     assert "家长明确确认" in skill
+
+
+def test_embedded_expert_local_tool_runner_covers_all_three_entries(tmp_path):
+    """Verify bin/run_tool.py works offline end-to-end when stdio MCP is not loaded."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "build_workbuddy_packages", REPO_ROOT / "scripts/build_workbuddy_packages.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    staged = module.stage_expert(tmp_path / "expert fallback")
+    runner = staged / "bin/run_tool.py"
+    env = os.environ.copy()
+    for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "GOOD_STUDENT_SCHEMA_DIR"):
+        env.pop(key, None)
+    env["GOOD_STUDENT_RUNTIME"] = str(tmp_path / "runtime")
+    env["GOOD_STUDENT_DATA"] = str(tmp_path / "student-data")
+    env["PIP_NO_INDEX"] = "1"
+    env["PIP_NO_CACHE_DIR"] = "1"
+
+    def run_tool(tool_name: str, payload: dict | None = None, *, via_file: bool = False) -> dict:
+        cmd = [sys.executable, str(runner), tool_name]
+        if via_file:
+            args_path = tmp_path / f"{tool_name}.json"
+            args_path.write_text(json.dumps(payload or {}, ensure_ascii=False), encoding="utf-8")
+            cmd.extend(["--args-file", str(args_path)])
+        elif payload is not None:
+            cmd.append(json.dumps(payload, ensure_ascii=False))
+        proc = subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True, text=True)
+        assert proc.returncode == 0, f"{tool_name} failed: stdout={proc.stdout} stderr={proc.stderr}"
+        result = json.loads(proc.stdout)
+        assert result["ok"] is True, result
+        return result["data"]
+
+    assert run_tool("good_student_doctor")["ok"] is True
+    created = run_tool("good_student_create_student", {"display_name": "测试同学", "grade": "五年级"})
+    student_id = created["student"]["id"]
+    students = run_tool("good_student_list_students")["students"]
+    assert any(s["id"] == student_id for s in students)
+
+    batch = {
+        "schema_version": 1,
+        "source": {"source_type": "text", "source_ref": "test-entry-1", "page_count": 1},
+        "questions": [
+            {
+                "source_locator": "page-1-question-1",
+                "subject": {"value": "数学", "confidence": 0.95},
+                "grade": {"value": "五年级", "confidence": 0.9},
+                "question_text": "计算：3/4 + 1/6 = ?",
+                "student_answer": "4/10",
+                "correct_answer": "11/12",
+                "is_wrong": True,
+                "knowledge_candidates": [{"label": "异分母分数加法", "confidence": 0.9}],
+                "error_reason_candidates": [{"code": "concept_gap", "confidence": 0.8}],
+                "extraction_confidence": 0.9,
+                "needs_confirmation": True,
+                "uncertain_fields": [],
+            }
+        ],
+        "warnings": [],
+    }
+    run_tool("good_student_ingest_candidates", {"student_id": student_id, "batch": batch}, via_file=True)
+    pending = run_tool("good_student_list_pending", {"student_id": student_id})["pending"]
+    assert len(pending) == 1
+    confirmed = run_tool(
+        "good_student_confirm_questions",
+        {"student_id": student_id, "items": [{"candidate_id": pending[0]["candidate_id"], "action": "confirm"}]},
+    )
+    assert len(confirmed["applied"]) == 1
+    assert confirmed["applied"][0]["attempt_id"]
+
+    reviewed = run_tool("good_student_review_questions", {"student_id": student_id})
+    assert len(reviewed["questions"]) == 1
+    assert reviewed["questions"][0]["question_text"] == "计算：3/4 + 1/6 = ?"
+
+    brief = run_tool("good_student_weekly_brief", {"student_id": student_id})
+    assert brief["new_wrong_count"] == 1
+    assert "window" in brief
 
 
 def test_embedded_expert_cold_and_warm_start_from_config(tmp_path):

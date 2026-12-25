@@ -5,14 +5,30 @@ display_name_en: Student Wrong-book Notebook
 description: 通过本地 MCP 工具确认错题记录、分析知识点并安排有证据的复测。
 description_zh: 通过本地 MCP 工具确认错题记录、分析知识点并安排有证据的复测。
 description_en: Use local MCP tools to confirm wrong-question records, analyze knowledge points, and plan evidence-based reassessments.
-version: 1.2.0
+version: 1.2.1
 author: 海纳
 category: education
 ---
 
 # 学生错题本工具说明
 
-本专家使用包内本地 stdio MCP。**只调用 `good_student_*` MCP 工具；不要调用 `good-student` CLI 命令，也不要声称工具已运行而没有工具结果。** 错题本的 SQLite 在本机，保存候选、材料引用以及用户确认的学习记录。
+本专家优先调用包内本地 stdio MCP（`good_student_*` 工具）。**如果当前会话未加载 `good_student_*` MCP 工具（如检索不到工具或 MCP 连接被跳过），不要直接放弃，立即改用本专家包自带的本地工具执行器 `bin/run_tool.py`**——它与 MCP 共用同一离线运行环境、同一套 16 个工具名/参数格式以及同一本机 SQLite 错题库。不要调用未随包安装的全局 `good-student` CLI 命令，也不要声称工具已运行而没有真实工具返回结果。错题本的 SQLite 在本机，保存候选、材料引用以及用户确认的学习记录。
+
+## 工具调用方式（MCP 优先，包内执行器无缝回退）
+
+1. **首选 MCP**：直接调用下方工具表中的 `good_student_*` 工具。
+2. **MCP 未加载时的本地回退**：定位本专家包内的 `bin/run_tool.py`（位于本 `SKILL.md` 所在目录的上两级 `../../bin/run_tool.py`；若不确定绝对路径，可执行 `find "$HOME/.workbuddy" "$HOME/.codebuddy" "$HOME" . /tmp -maxdepth 6 -path "*/bin/run_tool.py" 2>/dev/null | head -n 1` 查找），按完全相同的工具名与 JSON 参数调用：
+
+```bash
+python3 <expert_root>/bin/run_tool.py good_student_capabilities '{}'
+python3 <expert_root>/bin/run_tool.py good_student_list_students '{}'
+python3 <expert_root>/bin/run_tool.py good_student_review_questions '{"student_id":"<uuid>"}'
+python3 <expert_root>/bin/run_tool.py good_student_weekly_brief '{"student_id":"<uuid>"}'
+# 参数较长（如 good_student_ingest_candidates / good_student_confirm_questions）可用 --args-file 或 --args-stdin：
+python3 <expert_root>/bin/run_tool.py good_student_ingest_candidates --args-file /tmp/ingest_args.json
+```
+
+`bin/run_tool.py` 返回与 MCP 完全一致的 JSON 信封（`{"ok": true, "data": ...}`），包含真实 `attempt_id`、已确认错题列表与周报数据；通过该路径拿到真实回执后，按正常流程完成入库、输出正式「错题卡」、生成复习清单或输出本周最易错汇总。
 
 ## 首轮入口与三条任务路径
 
@@ -93,7 +109,7 @@ category: education
    错因中文固定映射：`concept_gap`→概念不清；`procedure_gap`→步骤错误；`misread`→审题；`calculation`→计算；`memory`→遗忘；`careless_checking`→检查不足；`unknown`→错因待确认。`unknown` 时至多问 1 个确认问题，不臆测错因。
    「原题」「你的作答」逐字来自已确认记录，不被改写或用标准答案替换；无作答显示「未提供」。若解法与记录中的 `correct_answer` 不一致，必须在卡片写明「与记录的参考答案不一致，请核对或问老师」，不得静默覆盖记录。「关键纠错点」1–3 条且对应错因。只使用工具返回和用户确认的字段；卡片与同轮回复不输出没有作答分母的比率、未提供的次数或能力判断，不出现“已保存”（工具确认回执成功除外）。
 6. 默认只给「可选巩固题」一行邀请，不主动出题。用户说「来一道巩固题」后，给 1 道同知识点的新题 + 答案 + 简要解析（≤5 行），标注「可选巩固题 · 不计入复测」；不调用 `good_student_record_reassessment`，不改变任何数据、不调用任何写入工具。
-7. 工具返回 `ok:false`、没有 `attempt_id` 回执或 MCP 不可用时：不得声称已保存或输出正式错题卡，改说「本次未能保存」，给出当前题目的单题讲解与重试提示。
+7. 仅当 MCP 未加载且包内 `bin/run_tool.py` 也执行失败，或工具返回 `ok:false`、没有 `attempt_id` 回执时：不得声称已保存或输出正式错题卡，改说「本次未能保存」并说明具体原因，给出当前题目的单题讲解与重试提示。
 8. 全部确认后才可调用 `good_student_analyze`；证据不足时说明无法判断。错题本没有作答分母，只能报告错误集中度，不作医学、心理、智力、注意力或能力诊断，不输出没有分母的比率或未提供的指标。
 9. 用户要求行动计划时才调用 `good_student_create_plan`；说明依据、练习、时长/题量、复测时间、验收标准和未通过后的处理。用户明确要求记录复测时才调用 `good_student_record_reassessment`，如实传入工具所需参数。三个入口流程不自动调用这两个写入工具。
 
@@ -129,4 +145,12 @@ category: education
 
 只记成绩时直接调用 `good_student_record_scores`；查询调用 `good_student_list_scores`。成绩百分比不等于知识点能力结论。家长问本周情况时调用 `good_student_weekly_brief`。导出调用 `good_student_export_student`。删除必须先预览，再获家长明确确认后传显示名确认；不可只因对话上下文而删除。
 
-工具返回 `ok: false` 时解释 `error.code` 并停止该写入流程；重复材料若返回 `duplicate: true`，继续使用已有候选。MCP 不可用时说明暂时无法保存或读取历史；可就当前题目提供订正步骤、候选错因和复测建议。明确这些是本次对话中的分析，不能声称已入库或据此推断工具未提供的长期结论。
+工具返回 `ok: false` 时解释 `error.code` 并停止该写入流程；重复材料若返回 `duplicate: true`，继续使用已有候选。
+
+## 工具真正不可用或数据缺失时的降级规范
+
+仅当「MCP 未加载」且「包内 `bin/run_tool.py` 也无法执行或返回失败」时，才进入降级模式（绝不编造历史记录或统计数字）：
+
+- **入口一（录入）**：说明「本次未能保存」及具体错误原因，就当前题目提供原题、你的作答、分步解法、候选错因、关键纠错点与重试提示，明确这些是本次对话中的分析，尚未入库。
+- **入口二（复习）**：说明本地工具不可用的具体原因，明确告知当前无法读取本机已确认错题库，不编造错题；若用户要求写入 Markdown 文件，可说明未读取到真实记录并写入含原因与待重试提示的占位模板，同时邀请用户直接贴题讲解。
+- **入口三（本周最易错）**：保留周报结构逐项标明状态（本周窗口、本周新增错题数、分科统计、最易错知识点 Top 3 均写明「因本地工具暂不可用未能读取，不作推测」并附上失败原因），同时保留口径说明（知识点证据数为累计已确认错题证据数而非本周数；错题本只记录错误出现得集中不集中，不是评分，也不代表孩子已经学会；是否真正学会要看之后用新题复测的结果）与 1 条可执行下一步（检查本地工具或直接贴题分析）。
